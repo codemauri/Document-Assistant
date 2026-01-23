@@ -7,6 +7,7 @@ from langgraph.graph import StateGraph, END
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import create_react_agent, tools_condition, ToolNode
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, SystemMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
 import re
 import operator
 from schemas import (
@@ -66,7 +67,7 @@ Dict[str, Any], List[str]):
     return result, tools_used
 
 
-# TODO: Implement the classify_intent function.
+# DONE: Implement the classify_intent function.
 # This function should classify the user's intent and set the next step in the workflow.
 # Refer to README.md Task 2.2
 def classify_intent(state: AgentState, config: RunnableConfig) -> AgentState:
@@ -82,15 +83,27 @@ def classify_intent(state: AgentState, config: RunnableConfig) -> AgentState:
     llm_with_structure = llm.with_structured_output(UserIntent)
 
 
-    # TODO Create a formatted prompt with conversation history and user input
+    # DONE Create a formatted prompt with conversation history and user input
+    formatted_prompt = get_intent_classification_prompt().format(user_input=state["user_input"],conversation_history=history)
+    result = llm_with_structure.invoke(formatted_prompt)
+    intent = result.intent_type
 
-    next_step = "qa"
+    # DONE: Add conditional logic to set next_step based on intent
+    if intent == "qa":
+        next_step = "qa_agent"
+    elif intent == "summarization":
+        next_step = "summarization_agent"
+    elif intent == "calculation":
+        next_step = "calculation_agent"
+    else:
+        next_step = "qa_agent"    
 
-    # TODO: Add conditional logic to set next_step based on intent
 
     return {
         "actions_taken": ["classify_intent"],
-        # TODO: Update state intent and next_step
+        # DONE: Update state intent and next_step
+        "intent": result,
+        "next_step": next_step
     }
 
 
@@ -115,39 +128,71 @@ def qa_agent(state: AgentState, config: RunnableConfig) -> AgentState:
         "actions_taken": ["qa_agent"],
         "current_response": result,
         "tools_used": tools_used,
-        "next_step": "update_memory",
+        "next_step": "update_memory"
     }
 
 
-# TODO: Implement the summarization_agent function. Refer to README.md Task 2.3
+# DONE: Implement the summarization_agent function. Refer to README.md Task 2.3
 def summarization_agent(state: AgentState, config: RunnableConfig) -> AgentState:
     """
     Handle summarization tasks and record the action.
     """
+    llm = config.get("configurable").get("llm")
+    tools = config.get("configurable").get("tools")
+
+    prompt_template = get_chat_prompt_template("summarization")
+
+    messages = prompt_template.invoke({
+        "input": state["user_input"],
+        "chat_history": state.get("messages", []),
+    }).to_messages()
+
+    result, tools_used = invoke_react_agent(SummarizationResponse, messages, llm, tools)
 
     return {
-
+        "messages": result.get("messages", []),
+        "actions_taken": ["summarization_agent"],
+        "current_response": result,
+        "tools_used": tools_used,
+        "next_step": "update_memory"
     }
 
 
-# TODO: Implement the calculation_agent function. Refer to README.md Task 2.3
+# DONE: Implement the calculation_agent function. Refer to README.md Task 2.3
 def calculation_agent(state: AgentState, config: RunnableConfig) -> AgentState:
     """
     Handle calculation tasks and record the action.
     """
 
-    return {
+    llm = config.get("configurable").get("llm")
+    tools = config.get("configurable").get("tools")
 
+    prompt_template = get_chat_prompt_template("calculation")
+
+    messages = prompt_template.invoke({
+        "input": state["user_input"],
+        "chat_history": state.get("messages", []),
+    }).to_messages()
+
+    result, tools_used = invoke_react_agent(CalculationResponse, messages, llm, tools)
+
+    return {
+        "messages": result.get("messages", []),
+        "actions_taken": ["calculation_agent"],
+        "current_response": result,
+        "tools_used": tools_used,
+        "next_step": "update_memory"
     }
 
 
-# TODO: Finish implementing the update_memory function. Refer to README.md Task 2.4
-def update_memory(state: AgentState) -> AgentState:
+# DONE: Finish implementing the update_memory function. Refer to README.md Task 2.4
+def update_memory(state: AgentState, config: RunnableConfig) -> AgentState:
     """
     Update conversation memory and record the action.
     """
 
-    # TODO: Retrieve the LLM from config
+    # DONE: Retrieve the LLM from config
+    llm = config.get("configurable").get("llm")
 
     prompt_with_history = ChatPromptTemplate.from_messages([
         SystemMessagePromptTemplate.from_template(MEMORY_SUMMARY_PROMPT),
@@ -156,47 +201,57 @@ def update_memory(state: AgentState) -> AgentState:
         "chat_history": state.get("messages", []),
     })
 
-    structured_llm = llm.with_structured_output(
-        # TODO Pass in the correct schema from scheams.py to extract conversation summary, active documents
-    )
+    #  DONE Pass in the correct schema from scheams.py to extract conversation summary, active documents
+    structured_llm = llm.with_structured_output(UpdateMemoryResponse)
 
     response = structured_llm.invoke(prompt_with_history)
     return {
-        "conversation_summary":  # TODO: Extract summary from response
-            "active_documents":  # TODO: Update with the current active documents
-    "next_step":  # TODO: Update the next step to end
+        "conversation_summary":  response.summary,
+        "active_documents": response.document_ids,    
+        "next_step": END,
+        "actions_taken": ["update_memory"] 
     }
 
-    def should_continue(state: AgentState) -> str:
-        """Router function"""
-        return state.get("next_step", "end")
+def should_continue(state: AgentState) -> str:
+    """Router function"""
+    return state.get("next_step", "end")
 
-    # TODO: Complete the create_workflow function. Refer to README.md Task 2.5
-    def create_workflow(llm, tools):
-        """
-        Creates the LangGraph agents.
-        Compiles the workflow with an InMemorySaver checkpointer to persist state.
-        """
-        workflow = StateGraph(AgentState)
+# DONE: Complete the create_workflow function. Refer to README.md Task 2.5
+def create_workflow(llm, tools):
+    """
+    Creates the LangGraph agents.
+    Compiles the workflow with an InMemorySaver checkpointer to persist state.
+    """
+    workflow = StateGraph(AgentState)
 
-        # TODO: Add all the nodes to the workflow by calling workflow.add_node(...)
+    # DONE: Add all the nodes to the workflow by calling workflow.add_node(...)
 
-        workflow.set_entry_point("classify_intent")
-        workflow.add_conditional_edges(
-            "classify_intent",
-            should_continue,
-            {
-                # TODO: Map the intent strings to the correct node names
-                "end": END
-            }
-        )
+    workflow.set_entry_point("classify_intent")
+    workflow.add_node("classify_intent", classify_intent)
+    workflow.add_node("qa_agent", qa_agent)
+    workflow.add_node("summarization_agent", summarization_agent)
+    workflow.add_node("calculation_agent", calculation_agent)
+    workflow.add_node("update_memory", update_memory)
+    workflow.add_conditional_edges(
+        "classify_intent",
+        should_continue,
+        {
+            # DONE: Map the intent strings to the correct node names
+            "qa_agent": "qa_agent", 
+            "summarization_agent": "summarization_agent", 
+            "calculation_agent": "calculation_agent", 
+            "end": END
+        }
+    )
 
-        # TODO: For each node add an edge that connects it to the update_memory node
-        # qa_agent -> update_memory
-        # summarization_agent -> update_memory
-        # calculation_agent -> update_memory
+    # DONE: For each node add an edge that connects it to the update_memory node
+    # qa_agent -> update_memory
+    # summarization_agent -> update_memory
+    # calculation_agent -> update_memory
+    workflow.add_edge("qa_agent", "update_memory")
+    workflow.add_edge("summarization_agent", "update_memory")
+    workflow.add_edge("calculation_agent", "update_memory")
+    workflow.add_edge("update_memory", END)
 
-        workflow.add_edge("update_memory", END)
-
-        # TODO Modify the return values below by adding a checkpointer with InMemorySaver
-        return workflow.compile()
+    # DONE Modify the return values below by adding a checkpointer with InMemorySaver
+    return workflow.compile(checkpointer=InMemorySaver())

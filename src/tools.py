@@ -64,10 +64,38 @@ class ToolLogger:
 # Refer to README.md Task 4.1 for detailed implementation requirements.
 def create_calculator_tool(logger: ToolLogger):
     """
-    Creates a calculator tool - TO BE IMPLEMENTED
+    Creates a calculator tool.
     """
+    
     # Your implementation here
-    pass
+    @tool
+    def calculator_tool(expression: str) -> str:
+        """Evaluates a simple mathematical expressions evaluates it and return back a result.
+        It takes the expression as a string and returns a result as a string.
+        Args:
+            expression: Simple Mathematical expression
+        Examples:
+            (3*5)+2
+        Returns:
+            Formatted mathematical result as a string
+        """
+        if not all(c in "0123456789+-*/().  " for c in expression):
+            return f"This {expression} is not a valid mathematical expression. Only basic math allowed"
+        try:
+            result = eval(expression)
+            logger.log_tool_use(
+                "calculator_tool",
+                {
+                    "expression": expression
+                },
+                {"result": result}
+            )
+            return str(result)
+        except Exception as e:
+            return f"Error: {e}"
+    return calculator_tool    
+        
+
 
 
 def create_document_search_tool(retriever, logger: ToolLogger):

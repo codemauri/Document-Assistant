@@ -1,26 +1,32 @@
-# Document Assistant Project Instructions
+# Document Assistant
 
-Welcome to the Document Assistant project! This project will help you build a sophisticated document processing system using LangChain and LangGraph. You'll create an AI assistant that can answer questions, summarize documents, and perform calculations on financial and healthcare documents.
+A multi-agent document processing system built with LangChain and LangGraph that can answer questions, summarize documents, and perform calculations on financial and healthcare documents.
 
-## Project Overview
+## Getting Started
 
-This document assistant uses a multi-agent architecture with LangGraph to handle different types of user requests:
-- **Q&A Agent**: Answers specific questions about document content
-- **Summarization Agent**: Creates summaries and extracts key points from documents
-- **Calculation Agent**: Performs mathematical operations on document data
+Instructions for how to get a copy of the project running on your local machine.
 
-### Prerequisites
-- Python 3.9+
-- OpenAI API key
+### Dependencies
+
+```
+langchain>=0.2.0
+langgraph>=0.6.7
+langchain-openai>=0.1.0
+langchain-core>=0.2.0
+pydantic>=2.0.0
+python-dotenv>=1.0.0
+openai>=1.0.0
+print-color>=0.4.6
+```
 
 ### Installation
 
-1. Clone the repository:
+1. Clone the repository and navigate to the project:
 ```bash
-cd <repository_path>
+cd project/starter
 ```
 
-2. Create a virtual environment:
+2. Create and activate a virtual environment:
 ```bash
 python -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
@@ -31,11 +37,88 @@ source venv/bin/activate  # On Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-4. Create a `.env` file:
+4. Configure environment variables:
 ```bash
 cp .env.example .env
 # Edit .env and add your OpenAI API key
 ```
+
+5. Run the assistant:
+```bash
+python main.py
+```
+
+## Implementation Decisions
+
+### Multi-Agent Architecture
+
+The system uses a router-based architecture where a single intent classifier directs user requests to one of three specialized agents. This approach was chosen over a single monolithic agent because:
+
+- Each agent has a focused system prompt tailored to its task, improving response quality
+- Tools can be shared across agents while prompts remain specialized
+- The routing logic is explicit and testable via the `classify_intent` node
+
+### Pydantic Schemas for Structured Output
+
+All LLM responses are enforced through Pydantic models using `llm.with_structured_output(Schema)`. This ensures:
+
+- **Type safety**: Fields like `confidence` are constrained to floats between 0 and 1 using `Field(ge=0, le=1)`
+- **Intent restriction**: `UserIntent.intent_type` uses `Literal` types to restrict values to valid options only
+- **Consistent response format**: Every agent returns a predictable structure that downstream code can rely on
+
+The key schemas are:
+- `UserIntent` - Classifies user requests with intent_type, confidence, and reasoning
+- `AnswerResponse` - Q&A responses with question, answer, sources, confidence, and timestamp
+- `SummarizationResponse` - Summaries with key points and document references
+- `CalculationResponse` - Math results with expression, result, explanation, and units
+
+### Tool Design
+
+Tools use the `@tool` decorator pattern with input validation. The calculator tool validates expressions against a whitelist of safe characters before calling `eval()` to prevent code injection. All tools log their usage via `ToolLogger` for debugging and audit purposes.
+
+## How State and Memory Works
+
+### AgentState
+
+The workflow uses a `TypedDict` called `AgentState` that flows through every node in the graph. Key fields include:
+
+- `messages` - Uses LangGraph's `add_messages` annotation to automatically accumulate conversation messages across nodes
+- `actions_taken` - Uses `operator.add` reducer to accumulate the names of each node that executes (e.g., `["classify_intent", "qa_agent", "update_memory"]`)
+- `intent` - Stores the classified `UserIntent` for routing decisions
+- `next_step` - Controls which node executes next via conditional edges
+- `conversation_summary` - Updated by `update_memory` to maintain context across turns
+- `active_documents` - Tracks which document IDs are relevant to the current conversation
+
+### State Reducers
+
+Two fields use reducers for accumulation rather than replacement:
+- `Annotated[List[BaseMessage], add_messages]` - Messages from all nodes are merged into a single history
+- `Annotated[List[str], operator.add]` - Each node appends its name to `actions_taken`, producing a full execution trace
+
+### Persistent Memory with InMemorySaver
+
+The workflow is compiled with `InMemorySaver` as its checkpointer. This means:
+- State persists across multiple `workflow.invoke()` calls using a `thread_id`
+- The `thread_id` is set to the session's `session_id`, linking conversation persistence to user sessions
+- The LLM receives prior conversation context on subsequent turns without re-processing
+
+### Session Persistence
+
+Sessions are serialized to JSON files in `./sessions/` containing conversation history and document context. Tool usage is logged separately to `./logs/` with timestamps and input/output data for each tool call.
+
+## How Structured Outputs Are Enforced
+
+The system uses LangChain's `with_structured_output()` method to force LLM responses into Pydantic models:
+
+1. **Intent Classification**: `llm.with_structured_output(UserIntent)` ensures the classifier returns a valid intent_type, confidence score, and reasoning.
+
+2. **Agent Responses**: Each agent uses `invoke_react_agent()` which passes a response schema (e.g., `AnswerResponse`) to the ReAct agent's `response_format` parameter. The agent uses tools iteratively, then formats its final answer according to the schema.
+
+3. **Memory Updates**: `llm.with_structured_output(UpdateMemoryResponse)` extracts a conversation summary and list of active document IDs from the message history.
+
+This approach eliminates string parsing and ensures every response is validated against type constraints before being used downstream.
+
+## Testing
 
 ### Running the Assistant
 
@@ -43,206 +126,86 @@ cp .env.example .env
 python main.py
 ```
 
-## Project Structure
-```
-doc_assistant_project/
-├── src/
-│   ├── schemas.py        # Pydantic models
-│   ├── retrieval.py      # Document retrieval
-│   ├── tools.py          # Agent tools
-│   ├── prompts.py        # Prompt templates
-│   ├── agent.py          # LangGraph workflow
-│   └── assistant.py      # Main agent
-├── sessions/             # Saved conversation sessions
-├── main.py               # Entry point
-├── requirements.txt      # Dependencies
-└── README.md             # This file
+Use the interactive CLI to test different intent types. Available commands:
+- `/docs` - List available documents
+- `/help` - Show help information
+- `/quit` - Exit the assistant
+
+### Integration Tests
+
+Run the automated integration test script to verify end-to-end functionality:
+
+```bash
+python test_integration.py
 ```
 
+This script tests:
+1. **Q&A Intent** - Queries a specific invoice and verifies intent classification, tool usage, and response generation
+2. **Summarization Intent** - Requests a document summary and verifies correct routing and structured output
+3. **Calculation Intent** - Asks for a sum of invoice amounts, verifying calculator tool usage
+4. **Memory Persistence** - Asks a follow-up question referencing prior context to verify conversation state is maintained across turns
+5. **Output Verification** - Confirms that `./sessions/` and `./logs/` directories are populated with session and tool usage data
 
+Each test asserts:
+- The query succeeds (`success: True`)
+- The intent is classified correctly
+- Actions are recorded in `actions_taken`
 
-## Agent Architecture
+### Example Conversations
 
-The LangGraph agent follows this workflow:
-
-![](./docs/langgraph_agent_architecture.png)
-
-## Implementation Tasks
-
-### 1. Schema Implementation (schemas.py)
-
-#### Task 1.1: AnswerResponse Schema
-Create a Pydantic model for structured Q&A responses with the following fields:
-- `question`: The original user question (string)
-- `answer`: The generated answer (string)
-- `sources`: List of source document IDs used (list of strings)
-- `confidence`: Confidence score between 0 and 1 (float)
-- `timestamp`: When the response was generated (datetime)
-
-**Purpose**: This schema ensures consistent formatting of answers and tracks which documents were referenced.
-
-#### Task 1.2: UserIntent Schema
-Create a Pydantic model for intent classification with these fields:
-- `intent_type`: The classified intent ("qa", "summarization", "calculation", or "unknown")
-- `confidence`: Confidence in classification (float between 0 and 1)
-- `reasoning`: Explanation for the classification (string)
-
-**Purpose**: This schema helps the system understand what type of request the user is making and route it to the appropriate agent.
-
-### 2. Agent State Implementation (agent.py, assistant.py)
-
-#### Task 2.1: AgentState Properties
-The `AgentState` class is already defined, but you need to understand its structure:
-- `user_input`: Current user input
-- `messages`: Conversation messages with LangGraph message annotation
-- `intent`: Classified user intent
-- `next_step`: Next node to execute in the graph
-- `conversation_summary`: Summary of recent conversation
-- `active_documents`: Document IDs currently being discussed
-- `current_response`: The response being built
-- `tools_used`: List of tools used in current turn
-- `session_id` and `user_id`: Session management
-- `actions_taken`: List of agent nodes executed (to be added in Task 2.6)
-
-#### Task 2.2: Intent Classification Function
-Implement the `classify_intent` function:
-The `classify_intent` function is the first node in the graph. It just purpose to query the LLM, by providing both the user's input
-and message history (if any exists) and instruct the LLM to classify the intent so that graph can direct the request to the appropriate node.
-Some of the code for this function is already provided, but you need to complete it by doing the following steps:
-1. Configure the `llm` to use structured output with the `UserIntent` schema
-2. Create a prompt by calling the `get_intent_classification_prompt()` function from `prompts.py`.(HINT: you will need to call `format` on the returned value and pass in the `user_input` and `conversation_history`) 
-3. Make sure you read the prompt on `prompts.py` to understand what input variables it expects and what it is asking the LLM to return.
-4. Invoke the LLM with the prompt
-5. Implement conditional logic that sets the `next_step` based on the classified `intent`:
-   - "qa" --> "qa_agent"
-   - "summarization" --> "summarization_agent"
-   - "calculation" --> "calculation_agent"
-   - default --> "qa_agent"
-6. Update the state with `actions_taken = ["classify_intent"]` also include the new `intent` value and `next_step`, then return the updated state
-
-**Key concepts**: 
-- Use `llm.with_structured_output(UserIntent)` for structured responses
-- The function should return a state update with `actions_taken`, `intent`, and `next_step`
-
-#### Task 2.3: Calculation Agent Completion & Summarization Agent Completion
-Take a look at the code for the `qa_agent` node in `agent.py`. Pay attention to the parameters it takes, how it retrieves and constructs the prompt, and how it enforces structured output and how it updates the state object. 
-1. Implement the `calculation_agent` and `summarization_agent` functions to follow the same pattern by some function calls must be modified to accept values that are specific to the respective nodes.
-2. Be sure to use properly retrieve the prompt templates
-3. Take a look at the defined structured output schemas that correspond to each node and pass them to the appropriate function.
-4. Make sure to return an updated state object that includes all the same fields that are updated by the `qa_agent` node.
-
-
-#### Task 2.4: Complete the Update Memory Function
-Complete the `update_memory` function by doing the following steps:
-1. Extract the llm from the config parameter. (HINT: you may need to modify the function in order to do this)
-2. Pass in the correct schema to enforce structured output
-3. Updates the state with conversation_summary, active_documents, and next_step
-
-
-**Purpose**: This function maintains conversation context and tracks document references across turns.
-
-#### Task 2.5: Workflow Creation
-Complete the `create_workflow` function that:
-1. Adds all agent nodes (classify_intent, qa_agent, summarization_agent, calculation_agent, update_memory)
-2. In the `add_conditional_edges` method map each intent type to the corresponding agent node
-3. Adds edges from each agent to update_memory
-4. Fix the returned value so that is compiled with a checkpointer (see Task 2.6)
-
-**Graph Structure**:
+**Q&A Intent:**
 ```
-classify_intent --> [qa_agent|summarization_agent|calculation_agent] --> update_memory --> END
+You: What is invoice INV-001 about?
+Intent: qa (confidence: 0.85)
+Actions: ['classify_intent', 'qa_agent', 'update_memory']
+Tools Used: ['document_reader']
+Response: Invoice INV-001 is for services rendered to Acme Corporation. It includes
+Consulting Services ($5,000), Software Development ($12,500), and
+Support & Maintenance ($2,500).
 ```
 
-#### Task 2.6: State and Memory Persistence
+**Summarization Intent:**
+```
+You: Summarize the service agreement CON-001
+Intent: summarization (confidence: 0.95)
+Actions: ['classify_intent', 'summarization_agent', 'update_memory']
+Tools Used: ['document_reader']
+Response: The service agreement CON-001 is a contract between DocDacity Solutions Inc.
+(Provider) and Healthcare Partners LLC (Client), effective from January 1, 2024.
+The agreement includes services, terms, and pricing totaling $180,000.
+```
 
-To practice using state reducers and persistent memory, extend `AgentState` and your workflow as follows:
+**Calculation Intent:**
+```
+You: What is the sum of invoice INV-001 and INV-002?
+Intent: calculation (confidence: 0.95)
+Actions: ['classify_intent', 'calculation_agent', 'update_memory']
+Tools Used: ['document_reader', 'document_reader', 'calculator_tool']
+Response: The sum of invoice INV-001 and INV-002 is $91,300.
+```
 
-1. Add `operator.add` reducer to the `actions_taken` field of the `AgentState` schema. It will accumulate the names of each agent node that runs during a turn. For example:
-2. (From Task 2.5) Import and use the InMemorySaver from the correct langgraph packagea and compile the workflow with a checkpointer using `InMemorySaver`. A checkpointer persists state across invocations, so your assistant will remember prior state even if you invoke the workflow multiple times. Modify `create_workflow` to call `workflow.compile(checkpointer=InMemorySaver())`. You will need to import `InMemorySaver`.
-3. In the `process_message` method in `assistant.py`, you must properly set the values of the `configurable` value within the `config` object. Specifically, you must set:
-   - The `thread_id` to the current_sessions.session_id
-   - The `llm` to the configured LLM instance
-   - The `tools`
+**Memory Persistence (follow-up question):**
+```
+You: What was the total I just calculated?
+Response: The total you just calculated is $91,300.
+Summary: The user inquired about the sum of two invoices, INV-001 and INV-002.
+Invoice INV-001 totals $22,000 including tax. Invoice INV-002 totals $69,300
+after discounts and tax. The sum was calculated to be $91,300.
+```
 
-These additions will enable you to track the flow of the agent and experiment with persistent state. Refer back to the state management and memory demo exercises for examples.
+### Verifying Outputs
 
-### 3. Prompt Implementation (prompts.py)
+After running conversations:
+- Check `./sessions/` for saved session JSON files with conversation history
+- Check `./logs/` for tool usage logs showing each tool call with inputs and outputs
 
-#### Task 3.1: Chat Prompt Template
-Complete the `get_chat_prompt_template` function in `prompts.py`:
-1. Finishing implement the function so that it supports ALL the `intent_type` parameters which could be "qa", "summarization", or "calculation"
-2. Review prompts.py so you are aware of all the prompts in the file then make sure the `get_chat_prompt_template` the function sets the system_prompt to the correct value based on the `intent_type` parameter.
-> Make sure to use existing prompts already defined in the file (QA_SYSTEM_PROMPT, SUMMARIZATION_SYSTEM_PROMPT, CALCULATION_SYSTEM_PROMPT)
+## Built With
 
-**Purpose**: This provides context-aware prompts for different types of tasks.
+* [LangChain](https://python.langchain.com/) - Framework for building LLM-powered applications
+* [LangGraph](https://langchain-ai.github.io/langgraph/) - Library for building stateful multi-agent workflows
+* [OpenAI GPT-4o](https://openai.com/index/hello-gpt-4o/) - Large language model powering the agents
+* [Pydantic](https://docs.pydantic.dev/) - Data validation and schema enforcement
 
+## License
 
-#### Task 3.2: Implement the CalculationSystemPrompt
-Implement the `CALCULATION_SYSTEM_PROMPT` constant in `prompts.py`:
-1. Write a system prompt for the calculation agent that instructs the LLM to:
-- Determine the document that must be retrieved and retrieve it using the document reader tool
-- Determine the mathematical expression to calculate based on the user's input
-- Use the calculator tool to perform the calculation
-2. Make sure the LLM uses the calculator tool for ALL calculations no matter how simple
-
-### 4. Tool Implementation (tools.py)
-
-#### Task 4.1: Calculator Tool
-Implement the `create_calculator_tool` function that:
-1. Uses the `@tool` decorator to create a LangChain tool
-2. Takes a mathematical expression as input
-3. Validates the expression for safety (only allow basic math operations)
-4. Evaluates the expression using Python's `eval()` function
-5. Logs the tool usage with the ToolLogger
-6. Returns a formatted result string
-7. Handles errors gracefully
-
-## Key Concepts for Success
-
-### 1. LangChain Tool Pattern
-Tools are functions decorated with `@tool` that can be called by LLMs. They must:
-- Have clear docstrings describing their purpose and parameters
-- Handle errors gracefully
-- Return string results
-- Log their usage for debugging
-
-### 2. LangGraph State Management
-The state flows through nodes and gets updated at each step. Key principles:
-- Always return the updated state from node functions
-- Use the state to pass information between nodes
-- The state persists conversation context and intermediate results
-
-### 3. Structured Output
-Use `llm.with_structured_output(YourSchema)` to get reliable, typed responses from LLMs instead of parsing strings.
-
-### 4. Conversation Memory
-The system maintains conversation via the InMemorySaver checkpointer:
-- Storing conversation messages with metadata
-- Tracking active documents
-- Summarizing conversations
-- Providing context to subsequent requests
-
-## Testing Your Implementation
-
-1. **Unit Testing**: Test individual functions with sample inputs
-2. **Integration Testing**: Test the complete workflow with various user inputs
-3. **Edge Cases**: Test error handling and edge cases
-
-## Common Pitfalls to Avoid
-
-1. **Missing Error Handling**: Always wrap external calls in try-catch blocks
-2. **Incorrect State Updates**: Ensure you're updating and returning the state correctly
-3. **Prompt Engineering**: Make sure your prompts are clear and specific
-4. **Tool Security**: Validate all inputs to prevent security issues
-
-## Expected Behavior
-
-After implementation, your assistant should be able to:
-- Classify user intents correctly
-- Search and retrieve relevant documents
-- Answer questions with proper source citations
-- Generate comprehensive summaries
-- Perform calculations on document data
-- Maintain conversation context across turns
-
-Good luck with your implementation! Remember to test thoroughly and refer to the existing working code for guidance on patterns and best practices.
+[License](../LICENSE.md)
