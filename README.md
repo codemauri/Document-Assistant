@@ -76,6 +76,38 @@ The key schemas are:
 
 Tools use the `@tool` decorator pattern with input validation. The calculator tool validates expressions against a whitelist of safe characters before calling `eval()` to prevent code injection. All tools log their usage via `ToolLogger` for debugging and audit purposes.
 
+### Tool API Reference
+
+**document_search**
+
+| Parameter     | Type    | Required | Description                                                        |
+|---------------|---------|----------|--------------------------------------------------------------------|
+| `query`       | str     | Yes      | Search query (e.g., "invoices over $50,000")                       |
+| `search_type` | Literal | No       | One of: "keyword", "type", "amount", "amount_range", "all"         |
+| `doc_type`    | str     | No       | Filter by document type (e.g., "invoice", "contract", "claim")     |
+| `min_amount`  | float   | No       | Minimum amount for range queries                                   |
+| `max_amount`  | float   | No       | Maximum amount for range queries                                   |
+| `comparison`  | Literal | No       | One of: "over", "under", "between", "exact", "approximate"         |
+| `amount`      | float   | No       | Target amount for comparison queries                               |
+
+**document_reader**
+
+| Parameter | Type | Required | Description                                              |
+|-----------|------|----------|----------------------------------------------------------|
+| `doc_id`  | str  | Yes      | The document ID to retrieve (e.g., "INV-001", "CON-001") |
+
+**calculator_tool**
+
+| Parameter    | Type | Required | Description                                                              |
+|--------------|------|----------|--------------------------------------------------------------------------|
+| `expression` | str  | Yes      | Mathematical expression using only digits and +-*/().  (e.g., "20000 + 69300") |
+
+**document_statistics**
+
+| Parameter | Type | Required | Description                                            |
+|-----------|------|----------|--------------------------------------------------------|
+| (none)    | -    | -        | Returns aggregate statistics about the document collection |
+
 ## How State and Memory Works
 
 ### AgentState
@@ -198,6 +230,34 @@ after discounts and tax. The sum was calculated to be $91,300.
 After running conversations:
 - Check `./sessions/` for saved session JSON files with conversation history
 - Check `./logs/` for tool usage logs showing each tool call with inputs and outputs
+
+## Troubleshooting
+
+### Common Issues
+
+**ModuleNotFoundError: No module named 'langchain'**
+- Ensure your virtual environment is activated: `source venv/bin/activate`
+- Reinstall dependencies: `pip install -r requirements.txt`
+
+**OPENAI_API_KEY not set**
+- Copy the example env file: `cp .env.example .env`
+- Edit `.env` and add your API key
+
+**Intent classification returning "unknown"**
+- Ensure your query is clear and relates to documents
+- Try rephrasing with keywords like "summarize", "calculate", or "what is"
+
+**Calculator tool returning validation error**
+- Only use digits and basic operators: `+ - * / ( ) .`
+- Avoid letters, special characters, or functions like `sqrt`
+
+**Sessions or logs not being created**
+- Ensure the directories exist and are writable
+- Check that the assistant completed at least one successful query
+
+**Workflow graph errors**
+- Verify all node names in `add_edge` match those in `add_node`
+- Ensure `next_step` values in agent functions match the conditional edge mappings
 
 ## Built With
 
